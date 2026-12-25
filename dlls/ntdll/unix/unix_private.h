@@ -229,6 +229,7 @@ extern USHORT supported_machines[8];
 extern BOOL process_exiting;
 extern HANDLE keyed_event;
 extern int inproc_device_fd;
+extern void init_inproc_device(void);
 extern timeout_t server_start_time;
 extern sigset_t server_block_set;
 extern pthread_mutex_t fd_cache_mutex;

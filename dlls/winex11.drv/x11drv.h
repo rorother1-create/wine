@@ -590,6 +590,10 @@ enum x11drv_atoms
     XATOM_text_rtf,
     XATOM_text_richtext,
     XATOM_text_uri_list,
+    XATOM__NET_WM_HWND,
+    XATOM__NET_WM_WOW64,
+    XATOM__NET_WM_SURFACE,
+    XATOM__NET_WM_GPU_INFO,
     NB_XATOMS
 };
 
@@ -744,6 +748,8 @@ extern void window_set_user_time( struct x11drv_win_data *data, Time time, BOOL 
 extern void window_clear_padding( struct x11drv_win_data *data );
 extern UINT get_window_net_wm_state( Display *display, Window window );
 extern void make_window_embedded( struct x11drv_win_data *data );
+extern BOOL wnd_gpu_info;
+extern void set_window_gpu_info( Window window, const char *gpu_info );
 extern Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *visual, Colormap colormap );
 extern void detach_client_window( struct x11drv_win_data *data, Window client_window );
 extern void attach_client_window( struct x11drv_win_data *data, Window client_window );

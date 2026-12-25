@@ -188,6 +188,8 @@ static void *working_set_limit   = (void *)0x7fff0000;
 static void *host_addr_space_limit;  /* top of the host virtual address space */
 static ULONG_PTR top_down_wow_offset;  /* offset for top-down randomization in wow64 */
 
+static SIZE_T vmem_max_size = 0;
+
 static struct file_view *arm64ec_view;
 
 ULONG_PTR user_space_wow_limit = 0;
@@ -3484,6 +3486,7 @@ void virtual_init(void)
     void * const low_64k = (void *)0x10000;
     const struct preload_info **preload_info_ptr = dlsym( RTLD_DEFAULT, "wine_main_preload_info" );
     const struct preload_info *preload_info = preload_info_ptr ? *preload_info_ptr : NULL;
+    const char *vmem_max_size_env;
     pthread_mutexattr_t attr;
 
     pthread_key_create( &thread_data_key, NULL );
@@ -3542,6 +3545,12 @@ void virtual_init(void)
     write_exec_disallowed = is_write_exec_disallowed( view_block_start );
     wine_rb_init( &views_tree, compare_view );
     kernel_writewatch_init();
+
+    if ((vmem_max_size_env = getenv( "WINEVMEMMAXSIZE" )))
+    {
+        vmem_max_size = (SIZE_T)strtol( vmem_max_size_env, NULL, 10 ) << 20;
+        TRACE( "virtual memory max size: %lu\n", (unsigned long)vmem_max_size );
+    }
 }
 
 
@@ -5013,7 +5022,8 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
 
     /* Round parameters to a page boundary */
 
-    if (is_beyond_limit( 0, size, working_set_limit )) return STATUS_WORKING_SET_LIMIT_RANGE;
+    if (is_beyond_limit( 0, size, working_set_limit ) || (vmem_max_size > 0 && size > vmem_max_size))
+        return STATUS_WORKING_SET_LIMIT_RANGE;
 
     if (*ret)
     {

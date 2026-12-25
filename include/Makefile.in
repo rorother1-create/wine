@@ -1123,6 +1123,7 @@ SOURCES = \
 	wine/debug.h \
 	wine/dplaysp.h \
 	wine/epm.idl \
+	wine/eventfd_sync.h \
 	wine/exception.h \
 	wine/fil_data.idl \
 	wine/gdi_driver.h \

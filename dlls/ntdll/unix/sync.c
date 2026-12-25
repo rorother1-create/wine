@@ -64,6 +64,11 @@
 #ifdef HAVE_LINUX_NTSYNC_H
 # include <linux/ntsync.h>
 #endif
+#ifdef __linux__
+# include <sys/mman.h>
+# include <sched.h>
+# include "wine/eventfd_sync.h"
+#endif
 
 #include "ntstatus.h"
 #include "windef.h"
@@ -77,6 +82,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(sync);
 
 HANDLE keyed_event = 0;
 int inproc_device_fd = -1;
+static int use_eventfd;  /* the wineserver is emulating the device with eventfds (esync) */
 
 static const char *debugstr_timeout( const LARGE_INTEGER *timeout )
 {
@@ -307,6 +313,13 @@ static unsigned int validate_open_object_attributes( const OBJECT_ATTRIBUTES *at
     else if (attr->RootDirectory) return STATUS_OBJECT_NAME_INVALID;
 
     return STATUS_SUCCESS;
+}
+
+static void eventfd_unmap( struct eventfd_state *shm )
+{
+#ifdef __linux__
+    if (shm) munmap( shm, sizeof(*shm) );
+#endif
 }
 
 #ifdef NTSYNC_IOC_EVENT_READ
@@ -541,6 +554,7 @@ struct inproc_sync
     unsigned int   access;    /* handle access rights */
     unsigned short type;      /* enum inproc_sync_type as short to save space */
     unsigned short closed;    /* fd has been closed but sync is still referenced */
+    struct eventfd_state *shm; /* shared object state, esync only */
 };
 
 #define INPROC_SYNC_CACHE_BLOCK_SIZE  (65536 / sizeof(struct inproc_sync))
@@ -600,6 +614,7 @@ static struct inproc_sync *cache_inproc_sync( HANDLE handle, struct inproc_sync 
     }
 
     cache->fd = sync->fd;
+    cache->shm = sync->shm;
     cache->access = sync->access;
     cache->type = sync->type;
     cache->closed = sync->closed;
@@ -632,10 +647,15 @@ static void release_inproc_sync( struct inproc_sync *sync )
     /* save the fd now; as soon as the refcount hits 0 we cannot
      * access the cache anymore */
     int fd = sync->fd;
+    struct eventfd_state *shm = sync->shm;
     LONG ref = InterlockedDecrement( &sync->refcount );
 
     assert( ref >= 0 );
-    if (!ref) close( fd );
+    if (!ref)
+    {
+        close( fd );
+        eventfd_unmap( shm );
+    }
 }
 
 static struct inproc_sync *get_cached_inproc_sync( HANDLE handle )
@@ -664,6 +684,27 @@ static struct inproc_sync *get_cached_inproc_sync( HANDLE handle )
     return cache;
 }
 
+/* receive the second file descriptor that esync objects have; fd_cache_mutex must be held */
+static NTSTATUS eventfd_receive_state( struct inproc_sync *sync, HANDLE handle )
+{
+#ifdef __linux__
+    obj_handle_t fd_handle;
+    void *ptr;
+    int fd = wine_server_receive_fd( &fd_handle );
+
+    assert( wine_server_ptr_handle(fd_handle) == handle );
+    ptr = mmap( NULL, sizeof(*sync->shm), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0 );
+    close( fd );
+    if (ptr != MAP_FAILED)
+    {
+        sync->shm = ptr;
+        return STATUS_SUCCESS;
+    }
+    close( sync->fd );
+#endif
+    return STATUS_NO_MEMORY;
+}
+
 /* fd_cache_mutex must be held to avoid races with other thread receiving fds */
 static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync )
 {
@@ -681,6 +722,8 @@ static NTSTATUS get_server_inproc_sync( HANDLE handle, struct inproc_sync *sync 
             sync->access = reply->access;
             sync->type = reply->type;
             sync->closed = 0;
+            sync->shm = NULL;
+            if (use_eventfd) ret = eventfd_receive_state( sync, handle );
         }
     }
     SERVER_END_REQ;
@@ -774,6 +817,277 @@ void close_inproc_sync( HANDLE handle )
     }
 }
 
+#ifdef __linux__
+
+/* called once, when the device file descriptor is received from the server */
+void init_inproc_device(void)
+{
+#ifdef F_GET_SEALS
+    use_eventfd = (fcntl( inproc_device_fd, F_GET_SEALS ) >= 0);  /* only a memfd has seals */
+#else
+    use_eventfd = (fcntl( inproc_device_fd, 1034 ) >= 0);
+#endif
+}
+
+static void eventfd_update( struct inproc_sync *sync )
+{
+    eventfd_settle( sync->fd, sync->shm, sync->type == INPROC_SYNC_MUTEX );
+}
+
+static NTSTATUS eventfd_release_semaphore( struct inproc_sync *sync, ULONG count, ULONG *prev_count )
+{
+    uint64_t state = eventfd_state_load( sync->shm );
+
+    do
+    {
+        if (count > sync->shm->max - state) return STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+    } while (!eventfd_state_cas( sync->shm, &state, state + count ));
+
+    eventfd_update( sync );
+    if (prev_count) *prev_count = state;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_query_semaphore( struct inproc_sync *sync, SEMAPHORE_BASIC_INFORMATION *info )
+{
+    info->CurrentCount = eventfd_state_load( sync->shm );
+    info->MaximumCount = sync->shm->max;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_change_event( struct inproc_sync *sync, int signaled, LONG *prev_state )
+{
+    LONG prev = __atomic_exchange_n( &sync->shm->state, signaled, __ATOMIC_SEQ_CST );
+
+    eventfd_update( sync );
+    if (prev_state) *prev_state = prev;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_set_event( struct inproc_sync *sync, LONG *prev_state )
+{
+    return eventfd_change_event( sync, 1, prev_state );
+}
+
+static NTSTATUS eventfd_reset_event( struct inproc_sync *sync, LONG *prev_state )
+{
+    return eventfd_change_event( sync, 0, prev_state );
+}
+
+static NTSTATUS eventfd_pulse_event( struct inproc_sync *sync, LONG *prev_state )
+{
+    /* as in the original esync, a waiter may miss a pulse */
+    eventfd_change_event( sync, 1, prev_state );
+    usleep( 1000 );
+    return eventfd_change_event( sync, 0, NULL );
+}
+
+static NTSTATUS eventfd_query_event( struct inproc_sync *sync, EVENT_BASIC_INFORMATION *info )
+{
+    info->EventType = sync->shm->manual ? NotificationEvent : SynchronizationEvent;
+    info->EventState = eventfd_state_load( sync->shm );
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_release_mutex( struct inproc_sync *sync, LONG *prev_count )
+{
+    uint64_t state = eventfd_state_load( sync->shm ), new_state;
+    uint32_t tid = GetCurrentThreadId();
+
+    do
+    {
+        if (EVENTFD_MUTEX_OWNER(state) != tid) return STATUS_MUTANT_NOT_OWNED;
+        new_state = EVENTFD_MUTEX_COUNT(state) > 1 ? state - ((uint64_t)1 << 32) : 0;
+    } while (!eventfd_state_cas( sync->shm, &state, new_state ));
+
+    eventfd_update( sync );
+    if (prev_count) *prev_count = 1 - (LONG)EVENTFD_MUTEX_COUNT(state);
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_query_mutex( struct inproc_sync *sync, MUTANT_BASIC_INFORMATION *info )
+{
+    uint64_t state = eventfd_state_load( sync->shm );
+
+    info->AbandonedState = !!(state & EVENTFD_MUTEX_ABANDONED);
+    info->OwnedByCaller = EVENTFD_MUTEX_OWNER(state) == GetCurrentThreadId();
+    info->CurrentCount = 1 - (LONG)EVENTFD_MUTEX_COUNT(state);
+    return STATUS_SUCCESS;
+}
+
+static BOOL eventfd_is_signaled( struct inproc_sync *sync, uint32_t tid )
+{
+    uint64_t state = eventfd_state_load( sync->shm );
+
+    if (sync->type != INPROC_SYNC_MUTEX) return state != 0;
+    return !EVENTFD_MUTEX_OWNER(state) ||
+           (EVENTFD_MUTEX_OWNER(state) == tid && EVENTFD_MUTEX_COUNT(state) < 0x7fffffff);
+}
+
+/* try to take an object, returning the previous state so that it can be undone */
+static BOOL eventfd_try_acquire( struct inproc_sync *sync, uint32_t tid, uint64_t *prev )
+{
+    uint64_t state = eventfd_state_load( sync->shm ), new_state;
+
+    for (;;)
+    {
+        if (sync->type == INPROC_SYNC_MUTEX)
+        {
+            if (EVENTFD_MUTEX_OWNER(state) && EVENTFD_MUTEX_OWNER(state) != tid) return FALSE;
+            if (EVENTFD_MUTEX_COUNT(state) == 0x7fffffff) return FALSE;
+            new_state = tid | ((uint64_t)(EVENTFD_MUTEX_COUNT(state) + 1) << 32);
+        }
+        else
+        {
+            if (!state) return FALSE;
+            if (sync->type == INPROC_SYNC_SEMAPHORE) new_state = state - 1;
+            else if (sync->shm->manual) new_state = state;
+            else new_state = 0;
+        }
+        if (eventfd_state_cas( sync->shm, &state, new_state )) break;
+    }
+
+    *prev = state;
+    if (new_state != state) eventfd_update( sync );
+    return TRUE;
+}
+
+static void eventfd_undo_acquire( struct inproc_sync *sync, uint64_t prev )
+{
+    if (sync->type == INPROC_SYNC_SEMAPHORE) __atomic_add_fetch( &sync->shm->state, 1, __ATOMIC_SEQ_CST );
+    else if (sync->type == INPROC_SYNC_MUTEX || !sync->shm->manual)
+        __atomic_store_n( &sync->shm->state, prev, __ATOMIC_SEQ_CST );
+    eventfd_update( sync );
+}
+
+static BOOL eventfd_abandoned( struct inproc_sync *sync, uint64_t prev )
+{
+    return sync->type == INPROC_SYNC_MUTEX && (prev & EVENTFD_MUTEX_ABANDONED);
+}
+
+/* returns STATUS_PENDING if the wait cannot be satisfied yet */
+static NTSTATUS eventfd_try_wait( DWORD count, struct inproc_sync **syncs, BOOL wait_all, uint32_t tid )
+{
+    uint64_t prev[64];
+    BOOL abandoned = FALSE;
+    DWORD i;
+
+    if (!wait_all)
+    {
+        for (i = 0; i < count; i++)
+        {
+            if (eventfd_try_acquire( syncs[i], tid, &prev[0] ))
+                return (eventfd_abandoned( syncs[i], prev[0] ) ? STATUS_ABANDONED : 0) + i;
+        }
+        return STATUS_PENDING;
+    }
+
+    for (i = 0; i < count; i++) if (!eventfd_is_signaled( syncs[i], tid )) return STATUS_PENDING;
+
+    for (i = 0; i < count; i++)
+    {
+        if (!eventfd_try_acquire( syncs[i], tid, &prev[i] ))
+        {
+            while (i--) eventfd_undo_acquire( syncs[i], prev[i] );
+            return STATUS_PENDING;
+        }
+        if (eventfd_abandoned( syncs[i], prev[i] )) abandoned = TRUE;
+    }
+    return abandoned ? STATUS_ABANDONED : STATUS_SUCCESS;
+}
+
+static NTSTATUS eventfd_wait( DWORD count, struct inproc_sync **syncs, WAIT_TYPE type,
+                              int alert_fd, const LARGE_INTEGER *timeout )
+{
+    BOOL wait_all = (type == WaitAll && count > 1);
+    uint32_t tid = GetCurrentThreadId();
+    ULONGLONG end = 0;
+    struct pollfd fds[65];
+    NTSTATUS ret;
+    DWORD i, j;
+
+    if (wait_all)
+    {
+        for (i = 1; i < count; i++)
+            for (j = 0; j < i; j++)
+                if (syncs[i]->shm->id == syncs[j]->shm->id) return STATUS_INVALID_PARAMETER;
+    }
+
+    if (timeout && timeout->QuadPart != TIMEOUT_INFINITE)
+    {
+        LARGE_INTEGER now;
+
+        if (timeout->QuadPart > 0)  /* absolute */
+        {
+            NtQuerySystemTime( &now );
+            end = monotonic_counter() + max( timeout->QuadPart - now.QuadPart, 0 );
+        }
+        else end = monotonic_counter() - timeout->QuadPart;
+    }
+
+    for (;;)
+    {
+        int nfds = 0, ms = 1000;  /* wake up regularly, as a safety net */
+
+        if ((ret = eventfd_try_wait( count, syncs, wait_all, tid )) != STATUS_PENDING) return ret;
+
+        if (alert_fd > 0)
+        {
+            struct pollfd alert = { .fd = alert_fd, .events = POLLIN };
+
+            if (poll( &alert, 1, 0 ) > 0)
+            {
+                static const LARGE_INTEGER zero;
+
+                ret = server_wait( NULL, 0, SELECT_INTERRUPTIBLE | SELECT_ALERTABLE, &zero );
+                if (ret == STATUS_USER_APC) return ret;
+            }
+        }
+
+        if (end)
+        {
+            ULONGLONG now = monotonic_counter();
+
+            if (now >= end) return STATUS_TIMEOUT;
+            ms = min( (end - now + 9999) / 10000, ms );
+        }
+
+        for (i = 0; i < count; i++)
+        {
+            /* in a wait-all, objects that are already signaled would make poll() spin */
+            if (wait_all && eventfd_is_signaled( syncs[i], tid )) continue;
+            eventfd_update( syncs[i] );
+            fds[nfds].fd = syncs[i]->fd;
+            fds[nfds++].events = POLLIN;
+        }
+        if (wait_all && !nfds) continue;
+        if (alert_fd > 0)
+        {
+            fds[nfds].fd = alert_fd;
+            fds[nfds++].events = POLLIN;
+        }
+        poll( fds, nfds, ms );
+    }
+}
+
+#else  /* __linux__ */
+
+void init_inproc_device(void)
+{
+}
+
+#define eventfd_release_semaphore(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_query_semaphore(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_set_event(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_reset_event(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_pulse_event(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_query_event(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_release_mutex(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_query_mutex(...) STATUS_NOT_IMPLEMENTED
+#define eventfd_wait(...) STATUS_NOT_IMPLEMENTED
+
+#endif  /* __linux__ */
+
 static NTSTATUS inproc_release_semaphore( HANDLE handle, ULONG count, ULONG *prev_count )
 {
     struct inproc_sync stack, *sync;
@@ -781,7 +1095,7 @@ static NTSTATUS inproc_release_semaphore( HANDLE handle, ULONG count, ULONG *pre
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_SEMAPHORE, SEMAPHORE_MODIFY_STATE, &stack, &sync ))) return ret;
-    ret = linux_release_semaphore_obj( sync->fd, count, prev_count );
+    ret = use_eventfd ? eventfd_release_semaphore( sync, count, prev_count ) : linux_release_semaphore_obj( sync->fd, count, prev_count );
     release_inproc_sync( sync );
     return ret;
 }
@@ -793,7 +1107,7 @@ static NTSTATUS inproc_query_semaphore( HANDLE handle, SEMAPHORE_BASIC_INFORMATI
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_SEMAPHORE, SEMAPHORE_QUERY_STATE, &stack, &sync ))) return ret;
-    ret = linux_query_semaphore_obj( sync->fd, info );
+    ret = use_eventfd ? eventfd_query_semaphore( sync, info ) : linux_query_semaphore_obj( sync->fd, info );
     release_inproc_sync( sync );
     return ret;
 }
@@ -805,7 +1119,7 @@ static NTSTATUS inproc_set_event( HANDLE handle, LONG *prev_state )
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_EVENT, EVENT_MODIFY_STATE, &stack, &sync ))) return ret;
-    ret = linux_set_event_obj( sync->fd, prev_state );
+    ret = use_eventfd ? eventfd_set_event( sync, prev_state ) : linux_set_event_obj( sync->fd, prev_state );
     release_inproc_sync( sync );
     return ret;
 }
@@ -817,7 +1131,7 @@ static NTSTATUS inproc_reset_event( HANDLE handle, LONG *prev_state )
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_EVENT, EVENT_MODIFY_STATE, &stack, &sync ))) return ret;
-    ret = linux_reset_event_obj( sync->fd, prev_state );
+    ret = use_eventfd ? eventfd_reset_event( sync, prev_state ) : linux_reset_event_obj( sync->fd, prev_state );
     release_inproc_sync( sync );
     return ret;
 }
@@ -829,7 +1143,7 @@ static NTSTATUS inproc_pulse_event( HANDLE handle, LONG *prev_state )
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_EVENT, EVENT_MODIFY_STATE, &stack, &sync ))) return ret;
-    ret = linux_pulse_event_obj( sync->fd, prev_state );
+    ret = use_eventfd ? eventfd_pulse_event( sync, prev_state ) : linux_pulse_event_obj( sync->fd, prev_state );
     release_inproc_sync( sync );
     return ret;
 }
@@ -841,7 +1155,7 @@ static NTSTATUS inproc_query_event( HANDLE handle, EVENT_BASIC_INFORMATION *info
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_EVENT, EVENT_QUERY_STATE, &stack, &sync ))) return ret;
-    ret = linux_query_event_obj( sync->fd, info );
+    ret = use_eventfd ? eventfd_query_event( sync, info ) : linux_query_event_obj( sync->fd, info );
     release_inproc_sync( sync );
     return ret;
 }
@@ -853,7 +1167,7 @@ static NTSTATUS inproc_release_mutex( HANDLE handle, LONG *prev_count )
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_MUTEX, 0, &stack, &sync ))) return ret;
-    ret = linux_release_mutex_obj( sync->fd, prev_count );
+    ret = use_eventfd ? eventfd_release_mutex( sync, prev_count ) : linux_release_mutex_obj( sync->fd, prev_count );
     release_inproc_sync( sync );
     return ret;
 }
@@ -865,7 +1179,7 @@ static NTSTATUS inproc_query_mutex( HANDLE handle, MUTANT_BASIC_INFORMATION *inf
 
     if (inproc_device_fd < 0) return STATUS_NOT_IMPLEMENTED;
     if ((ret = get_inproc_sync( handle, INPROC_SYNC_MUTEX, MUTANT_QUERY_STATE, &stack, &sync ))) return ret;
-    ret = linux_query_mutex_obj( sync->fd, info );
+    ret = use_eventfd ? eventfd_query_mutex( sync, info ) : linux_query_mutex_obj( sync->fd, info );
     release_inproc_sync( sync );
     return ret;
 }
@@ -919,7 +1233,8 @@ static NTSTATUS inproc_wait( DWORD count, const HANDLE *handles, WAIT_TYPE type,
     }
 
     if (alertable) alert_fd = get_inproc_alert_fd();
-    ret = linux_wait_objs( inproc_device_fd, count, objs, type, alert_fd, timeout );
+    ret = use_eventfd ? eventfd_wait( count, syncs, type, alert_fd, timeout )
+                      : linux_wait_objs( inproc_device_fd, count, objs, type, alert_fd, timeout );
 
     while (count--) release_inproc_sync( syncs[count] );
     return ret;
@@ -941,16 +1256,17 @@ static NTSTATUS inproc_signal_and_wait( HANDLE signal, HANDLE wait,
 
     switch (signal_sync->type)
     {
-    case INPROC_SYNC_EVENT:     ret = linux_set_event_obj( signal_sync->fd, NULL ); break;
-    case INPROC_SYNC_MUTEX:     ret = linux_release_mutex_obj( signal_sync->fd, NULL ); break;
-    case INPROC_SYNC_SEMAPHORE: ret = linux_release_semaphore_obj( signal_sync->fd, 1, NULL ); break;
+    case INPROC_SYNC_EVENT:     ret = use_eventfd ? eventfd_set_event( signal_sync, NULL ) : linux_set_event_obj( signal_sync->fd, NULL ); break;
+    case INPROC_SYNC_MUTEX:     ret = use_eventfd ? eventfd_release_mutex( signal_sync, NULL ) : linux_release_mutex_obj( signal_sync->fd, NULL ); break;
+    case INPROC_SYNC_SEMAPHORE: ret = use_eventfd ? eventfd_release_semaphore( signal_sync, 1, NULL ) : linux_release_semaphore_obj( signal_sync->fd, 1, NULL ); break;
     default: assert( 0 ); break;
     }
 
     if (!ret)
     {
         if (alertable) alert_fd = get_inproc_alert_fd();
-        ret = linux_wait_objs( inproc_device_fd, 1, &wait_sync->fd, WaitAny, alert_fd, timeout );
+        ret = use_eventfd ? eventfd_wait( 1, &wait_sync, WaitAny, alert_fd, timeout )
+                          : linux_wait_objs( inproc_device_fd, 1, &wait_sync->fd, WaitAny, alert_fd, timeout );
     }
 
     release_inproc_sync( wait_sync );

@@ -1127,6 +1127,7 @@ static void set_style_hints( struct x11drv_win_data *data, DWORD style, DWORD ex
     if ((wm_hints = XAllocWMHints()))
     {
         wm_hints->flags = InputHint | StateHint | WindowGroupHint;
+        if (data->layered) wm_hints->flags |= 1 << 16;  /* Winlator layered window hint */
         wm_hints->input = !use_take_focus && !(style & WS_DISABLED);
         wm_hints->initial_state = (style & WS_MINIMIZE) ? IconicState : NormalState;
         wm_hints->window_group = group_leader;
@@ -1149,9 +1150,12 @@ static void set_style_hints( struct x11drv_win_data *data, DWORD style, DWORD ex
  *
  * Set the window manager hints that don't change over the lifetime of a window.
  */
-static void set_initial_wm_hints( Display *display, Window window )
+static void set_initial_wm_hints( Display *display, Window window, HWND hwnd )
 {
     long i;
+    long hwnd_prop[2] = {(long)(UINT_PTR)hwnd, 0};
+    ULONG_PTR wow64_info = 0;
+    BOOL is_wow64 = FALSE;
     Atom protocols[3];
     Atom dndVersion = WINE_XDND_VERSION;
     XClassHint *class_hints;
@@ -1175,10 +1179,18 @@ static void set_initial_wm_hints( Display *display, Window window )
 
     /* set the WM_CLIENT_MACHINE and WM_LOCALE_NAME properties */
     XSetWMProperties(display, window, NULL, NULL, NULL, 0, NULL, NULL, NULL);
-    /* set the pid. together, these properties are needed so the window manager can kill us if we freeze */
-    i = getpid();
-    XChangeProperty(display, window, x11drv_atom(_NET_WM_PID),
-                    XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&i, 1);
+    /* Winlator identifies windows by their Windows process id rather than the Unix pid */
+    i = GetCurrentProcessId();
+    XChangeProperty( display, window, x11drv_atom(_NET_WM_PID),
+                     XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&i, 1 );
+
+    if (!NtQueryInformationProcess( GetCurrentProcess(), ProcessWow64Information,
+                                    &wow64_info, sizeof(wow64_info), NULL ))
+        is_wow64 = !!wow64_info;
+    XChangeProperty( display, window, x11drv_atom(_NET_WM_WOW64),
+                     XA_CARDINAL, 8, PropModeReplace, (unsigned char *)&is_wow64, 1 );
+    XChangeProperty( display, window, x11drv_atom(_NET_WM_HWND),
+                     XA_CARDINAL, 32, PropModeReplace, (unsigned char *)hwnd_prop, 2 );
 
     XChangeProperty( display, window, x11drv_atom(XdndAware),
                      XA_ATOM, 32, PropModeReplace, (unsigned char*)&dndVersion, 1 );
@@ -2370,6 +2382,16 @@ void destroy_client_window( HWND hwnd, Window client_window )
 }
 
 
+/* publish the name of the GPU rendering to a client window, for Winlator */
+void set_window_gpu_info( Window window, const char *gpu_info )
+{
+    if (!gpu_info) return;
+    XChangeProperty( gdi_display, window, x11drv_atom(_NET_WM_GPU_INFO),
+                     XA_CARDINAL, 8, PropModeReplace, (const unsigned char *)gpu_info, strlen(gpu_info) );
+    XFlush( gdi_display );
+}
+
+
 /**********************************************************************
  *		create_client_window
  */
@@ -2403,6 +2425,10 @@ Window create_client_window( HWND hwnd, RECT client_rect, const XVisualInfo *vis
                                                CWBackingStore | CWColormap | CWBorderPixel, &attr );
     if (data->client_window)
     {
+        const BOOL is_surface = TRUE;
+
+        XChangeProperty( gdi_display, data->client_window, x11drv_atom(_NET_WM_SURFACE),
+                         XA_CARDINAL, 8, PropModeReplace, (unsigned char *)&is_surface, 1 );
         XMapWindow( gdi_display, data->client_window );
         if (data->whole_window)
         {
@@ -2463,7 +2489,7 @@ static void create_whole_window( struct x11drv_win_data *data )
     data->desired_state.rect = data->current_state.rect;
 
     x11drv_xinput2_enable( data->display, data->whole_window );
-    set_initial_wm_hints( data->display, data->whole_window );
+    set_initial_wm_hints( data->display, data->whole_window, data->hwnd );
     set_wm_hints( data );
 
     XSaveContext( data->display, data->whole_window, winContext, (char *)data->hwnd );
@@ -2686,7 +2712,7 @@ static BOOL create_desktop_win_data( Window win, HWND hwnd )
     data->whole_window = win;
     window_set_managed( data, TRUE );
     NtUserSetProp( data->hwnd, whole_window_prop, (HANDLE)win );
-    set_initial_wm_hints( display, win );
+    set_initial_wm_hints( display, win, data->hwnd );
     if (is_desktop_fullscreen()) window_set_net_wm_state( data, (1 << NET_WM_STATE_FULLSCREEN) );
     release_win_data( data );
     if (thread_data->clip_window) XReparentWindow( display, thread_data->clip_window, win, 0, 0 );

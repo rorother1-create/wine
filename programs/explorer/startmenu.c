@@ -36,6 +36,7 @@ struct menu_item
     LPWSTR displayname;
     HIMAGELIST icon_himl;
     int icon_i;
+    HICON custom_icon;  /* Winlator icon for well-known entries */
 
     /* parent information */
     struct menu_item* parent;
@@ -179,6 +180,31 @@ static BOOL shell_folder_is_empty(IShellFolder* folder)
 }
 
 /* add an individual file or folder to the menu, takes ownership of pidl */
+/* shell32 icons that Winlator shows for particular start menu entries */
+static HICON load_winlator_icon( const WCHAR *name )
+{
+    static const struct { const WCHAR *name; int id; } icons[] =
+    {
+        { L"Control Panel", 36 },
+        { L"Programs", 513 },
+        { L"Internet Settings", 14 },
+        { L"System Tools", 37 },
+        { L"Game Controllers", 514 },
+        { L"Add/Remove Programs", 148 },
+    };
+    HICON icon = NULL;
+    unsigned int i;
+
+    if (!name) return NULL;
+    for (i = 0; i < ARRAY_SIZE(icons); i++)
+        if (!lstrcmpW( name, icons[i].name ))
+        {
+            ExtractIconExW( L"shell32.dll", -icons[i].id, NULL, &icon, 1 );
+            break;
+        }
+    return icon;
+}
+
 static struct menu_item* add_shell_item(struct menu_item* parent, LPITEMIDLIST pidl)
 {
     struct menu_item* item;
@@ -225,6 +251,8 @@ static struct menu_item* add_shell_item(struct menu_item* parent, LPITEMIDLIST p
         CoTaskMemFree(pidl);
         return NULL;
     }
+
+    item->custom_icon = load_winlator_icon( item->displayname );
 
     parent_menu = parent->menuhandle;
 
@@ -277,7 +305,7 @@ static struct menu_item* add_shell_item(struct menu_item* parent, LPITEMIDLIST p
         mii.fMask = MIIM_STRING|MIIM_DATA;
         mii.dwTypeData = item->displayname;
         mii.dwItemData = (ULONG_PTR)item;
-        if (item->icon_himl) {
+        if (item->icon_himl || item->custom_icon) {
             mii.fMask |= MIIM_BITMAP;
             mii.hbmpItem = HBMMENU_CALLBACK;
         }
@@ -465,7 +493,11 @@ LRESULT menu_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             DRAWITEMSTRUCT *dis = (DRAWITEMSTRUCT*)lparam;
             struct menu_item* item = (struct menu_item*)dis->itemData;
 
-            ImageList_Draw(item->icon_himl, item->icon_i, dis->hDC, dis->rcItem.left - 2, dis->rcItem.top, ILD_NORMAL);
+            if (item->custom_icon)
+                DrawIconEx( dis->hDC, dis->rcItem.left - 2, dis->rcItem.top, item->custom_icon,
+                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0, NULL, DI_NORMAL );
+            else
+                ImageList_Draw(item->icon_himl, item->icon_i, dis->hDC, dis->rcItem.left - 2, dis->rcItem.top, ILD_NORMAL);
             return TRUE;
         }
     }

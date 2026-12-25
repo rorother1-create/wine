@@ -374,6 +374,9 @@
 #define IDI_SHELL_RESTRICTED2      338
 /* 339 - 511 not used on Windows */
 #define IDI_SHELL_WEB_BROWSER      512
+#define IDI_SHELL_PROGRAMS         513
+#define IDI_SHELL_CONTROLLER       514
+#define IDI_SHELL_WINE             515
 /* 512 - 1000 not used on Windows */
 #define IDI_SHELL_INFO             1001
 /* 1012 - 8239 not used on Windows */

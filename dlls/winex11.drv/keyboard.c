@@ -34,11 +34,7 @@
 #include <X11/Xlib.h>
 #include <X11/Xresource.h>
 #include <X11/Xutil.h>
-#include <X11/XKBlib.h>
 
-#ifdef SONAME_LIBXKBREGISTRY
-#include <xkbcommon/xkbregistry.h>
-#endif
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -74,23 +70,10 @@
 WINE_DEFAULT_DEBUG_CHANNEL(keyboard);
 WINE_DECLARE_DEBUG_CHANNEL(key);
 
-struct layout
-{
-    struct list entry;
-
-    int xkb_group;
-    char *xkb_layout;
-
-    LANGID lang;
-    DWORD klid;
-    WORD layout_id;
-};
-
 static const unsigned int ControlMask = 1 << 2;
 
 static int min_keycode, max_keycode, keysyms_per_keycode;
 static WORD keyc2vkey[256], default_keyc2scan[0x100];
-static BOOL use_xkb;
 
 static void init_default_keyc2scan( Display *display )
 {
@@ -148,193 +131,22 @@ static void init_default_keyc2scan( Display *display )
 
 static WORD keyc2scan( unsigned int keycode, unsigned int state )
 {
-    unsigned int key = keycode - 8;
-
-    if (!use_xkb) return default_keyc2scan[keycode - min_keycode];
-
-    /* base keys can be mapped directly */
-    if (key <= KEY_KPDOT) return key;
-
-#ifdef KEY_SYSRQ
-    /* map keys found in KBDTABLES definitions (Txx Xxx Yxx macros) */
-    switch (key)
-    {
-    case 84 /* ISO_Level3_Shift */: return 0x005a; /* T5A / VK_OEM_WSCTRL */
-    case KEY_SYSRQ: return 0x0054; /* T54 / VK_SNAPSHOT */
-    case KEY_102ND: return 0x0056; /* T56 / VK_OEM_102 */
-    case KEY_F11: return 0x0057; /* T57 / VK_F11 */
-    case KEY_F12: return 0x0058; /* T58 / VK_F12 */
-    case KEY_LINEFEED: return 0x0059; /* T59 / VK_CLEAR */
-    case KEY_EXIT: return 0x005b; /* T5B / VK_OEM_FINISH */
-    case KEY_OPEN: return 0x005c; /* T5C / VK_OEM_JUMP */
-    /* FIXME: map a KEY to T5D / VK_EREOF */
-    /* FIXME: map a KEY to T5E / VK_OEM_BACKTAB */
-    case KEY_COMPOSE: return 0x005f; /* T5F / VK_OEM_AUTO */
-    case KEY_SCALE: return 0x0062; /* T62 / VK_ZOOM */
-    case KEY_HELP: return 0x0063; /* T63 / VK_HELP */
-    case KEY_F13: return 0x0064; /* T64 / VK_F13 */
-    case KEY_F14: return 0x0065; /* T65 / VK_F14 */
-    case KEY_F15: return 0x0066; /* T66 / VK_F15 */
-    case KEY_F16: return 0x0067; /* T67 / VK_F16 */
-    case KEY_F17: return 0x0068; /* T68 / VK_F17 */
-    case KEY_F18: return 0x0069; /* T69 / VK_F18 */
-    case KEY_F19: return 0x006a; /* T6A / VK_F19 */
-    case KEY_F20: return 0x006b; /* T6B / VK_F20 */
-    case KEY_F21: return 0x006c; /* T6C / VK_F21 */
-    case KEY_F22: return 0x006d; /* T6D / VK_F22 */
-    case KEY_F23: return 0x006e; /* T6E / VK_F23 */
-    /* FIXME: map a KEY to T6F / VK_OEM_PA3 */
-    case KEY_COMPUTER: return 0x0071; /* T71 / VK_OEM_RESET */
-    /* FIXME: map a KEY to T73 / VK_ABNT_C1 */
-    case KEY_F24: return 0x0076; /* T76 / VK_F24 */
-    case KEY_KPPLUSMINUS: return 0x007b; /* T7B / VK_OEM_PA1 */
-    /* FIXME: map a KEY to T7C / VK_TAB */
-    /* FIXME: map a KEY to T7E / VK_ABNT_C2 */
-    /* FIXME: map a KEY to T7F / VK_OEM_PA2 */
-    case KEY_PREVIOUSSONG: return 0x0110; /* X10 / VK_MEDIA_PREV_TRACK */
-    case KEY_NEXTSONG: return 0x0119; /* X19 / VK_MEDIA_NEXT_TRACK */
-    case KEY_KPENTER: return 0x011c; /* X1C / VK_RETURN */
-    case KEY_RIGHTCTRL: return 0x011d; /* X1D / VK_RCONTROL */
-    case KEY_MUTE: return 0x0120; /* X20 / VK_VOLUME_MUTE */
-    case KEY_PROG2: return 0x0121; /* X21 / VK_LAUNCH_APP2 */
-    case KEY_PLAYPAUSE: return 0x0122; /* X22 / VK_MEDIA_PLAY_PAUSE */
-    case KEY_STOPCD: return 0x0124; /* X24 / VK_MEDIA_STOP */
-    case KEY_VOLUMEDOWN: return 0x012e; /* X2E / VK_VOLUME_DOWN */
-    case KEY_VOLUMEUP: return 0x0130; /* X30 / VK_VOLUME_UP */
-    case KEY_HOMEPAGE: return 0x0132; /* X32 / VK_BROWSER_HOME */
-    case KEY_KPSLASH: return 0x0135; /* X35 / VK_DIVIDE */
-    case KEY_PRINT: return 0x0137; /* X37 / VK_SNAPSHOT */
-    case KEY_RIGHTALT: return 0x0138; /* X38 / VK_RMENU */
-    case KEY_CANCEL: return 0x0146; /* X46 / VK_CANCEL */
-    case KEY_HOME: return 0x0147; /* X47 / VK_HOME */
-    case KEY_UP: return 0x0148; /* X48 / VK_UP */
-    case KEY_PAGEUP: return 0x0149; /* X49 / VK_PRIOR */
-    case KEY_LEFT: return 0x014b; /* X4B / VK_LEFT */
-    case KEY_RIGHT: return 0x014d; /* X4D / VK_RIGHT */
-    case KEY_END: return 0x014f; /* X4F / VK_END */
-    case KEY_DOWN: return 0x0150; /* X50 / VK_DOWN */
-    case KEY_PAGEDOWN: return 0x0151; /* X51 / VK_NEXT */
-    case KEY_INSERT: return 0x0152; /* X52 / VK_INSERT */
-    case KEY_DELETE: return 0x0153; /* X53 / VK_DELETE */
-    case KEY_LEFTMETA: return 0x015b; /* X5B / VK_LWIN */
-    case KEY_RIGHTMETA: return 0x015c; /* X5C / VK_RWIN */
-    case KEY_MENU: return 0x015d; /* X5D / VK_APPS */
-    case KEY_POWER: return 0x015e; /* X5E / VK_POWER */
-    case KEY_SLEEP: return 0x015f; /* X5F / VK_SLEEP */
-    case KEY_FIND: return 0x0165; /* X65 / VK_BROWSER_SEARCH */
-    case KEY_BOOKMARKS: return 0x0166; /* X66 / VK_BROWSER_FAVORITES */
-    case KEY_REFRESH: return 0x0167; /* X67 / VK_BROWSER_REFRESH */
-    case KEY_STOP: return 0x0168; /* X68 / VK_BROWSER_STOP */
-    case KEY_FORWARD: return 0x0169; /* X69 / VK_BROWSER_FORWARD */
-    case KEY_BACK: return 0x016a; /* X6A / VK_BROWSER_BACK */
-    case KEY_PROG1: return 0x016b; /* X6B / VK_LAUNCH_APP1 */
-    case KEY_MAIL: return 0x016c; /* X6C / VK_LAUNCH_MAIL */
-    case KEY_MEDIA: return 0x016d; /* X6D / VK_LAUNCH_MEDIA_SELECT */
-    case KEY_PAUSE:
-        if (state & ControlMask) return 0x0146; /* X46 / VK_CANCEL */
-        return 0x021d; /* Y1D / VK_PAUSE */
-    }
-#else
-    FIXME( "evdev keycodes not available, scancode mapping is going to be broken\n" );
-#endif
-
-    /* otherwise just make up some extended scancode */
-    return 0x200 | (key & 0x7f);
+    return default_keyc2scan[keycode - min_keycode];
 }
 
 static int NumLockMask, ScrollLockMask, AltGrMask; /* mask in the XKeyEvent state */
 
 static pthread_mutex_t kbd_mutex = PTHREAD_MUTEX_INITIALIZER;
-static struct list xkb_layouts = LIST_INIT( xkb_layouts );
+static KeySym *key_mapping;
+
+/* look up a keysym in the core protocol keyboard mapping, without XKeyboard */
+static KeySym keycode_to_keysym( KeyCode keycode, int index )
+{
+    if (keycode < min_keycode || keycode > max_keycode || index >= keysyms_per_keycode) return NoSymbol;
+    return key_mapping[(keycode - min_keycode) * keysyms_per_keycode + index];
+}
 
 static char KEYBOARD_MapDeadKeysym(KeySym keysym);
-
-static const WCHAR keyboard_layouts_keyW[] =
-{
-    '\\','R','e','g','i','s','t','r','y',
-    '\\','M','a','c','h','i','n','e',
-    '\\','S','y','s','t','e','m',
-    '\\','C','u','r','r','e','n','t','C','o','n','t','r','o','l','S','e','t',
-    '\\','C','o','n','t','r','o','l',
-    '\\','K','e','y','b','o','a','r','d',' ','L','a','y','o','u','t','s'
-};
-
-static ULONG query_reg_ascii_value( HKEY hkey, const char *name, KEY_VALUE_PARTIAL_INFORMATION *info, ULONG size )
-{
-    WCHAR nameW[64];
-
-    asciiz_to_unicode( nameW, name );
-    return query_reg_value( hkey, nameW, info, size );
-}
-
-static WORD get_layout_id_from_klid( DWORD klid )
-{
-    static WORD next_layout_id = 0x100;
-
-    char buffer[2048];
-    KEY_VALUE_PARTIAL_INFORMATION *value = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
-    WORD layout_id = 0;
-    HKEY hkey = NULL, subkey;
-    WCHAR name[16];
-
-    TRACE( "klid %08x\n", klid );
-
-    if (!HIWORD(klid)) return 0;
-    if (klid == -1) goto done;
-
-    snprintf( buffer, sizeof(buffer), "%08x", klid );
-    asciiz_to_unicode( name, buffer );
-
-    if (!(hkey = reg_open_key( NULL, keyboard_layouts_keyW, sizeof(keyboard_layouts_keyW) ))) goto done;
-
-    if (!(subkey = reg_open_key( hkey, name, 8 * sizeof(WCHAR) ))) goto done;
-
-    if (query_reg_ascii_value( subkey, "Layout Id", value, sizeof(buffer) ) && value->Type == REG_SZ)
-        layout_id = wcstoul( (const WCHAR *)value->Data, NULL, 16 );
-    NtClose( subkey );
-
-done:
-    if (hkey) NtClose( hkey );
-    if (!layout_id) layout_id = next_layout_id++;
-    TRACE( "layout_id %04x\n", layout_id );
-    return layout_id;
-}
-
-static void create_layout_from_xkb( int xkb_group, const char *xkb_layout, LANGID lang, DWORD klid )
-{
-    struct layout *layout;
-    WORD index = 0;
-
-    TRACE( "xkb_group %u, xkb_layout %s, lang %04x, klid %08x\n", xkb_group, xkb_layout, lang, klid );
-
-    LIST_FOR_EACH_ENTRY( layout, &xkb_layouts, struct layout, entry )
-    {
-        if (!strcmp( layout->xkb_layout, xkb_layout ))
-        {
-            TRACE( "Found existing layout entry %p, lang %04x, klid %08x, layout_id %04x\n",
-                   layout, layout->lang, layout->klid, layout->layout_id );
-            if (layout->xkb_group == -1) layout->xkb_group = xkb_group;
-            return;
-        }
-        if (lang == layout->lang && HIWORD(layout->klid) >= 0x20) index++;
-    }
-
-    if (!(layout = calloc( 1, sizeof(*layout) + strlen( xkb_layout ) + 1 )))
-    {
-        WARN( "Failed to allocate memory for Xkb layout entry\n" );
-        return;
-    }
-    list_add_tail( &xkb_layouts, &layout->entry );
-
-    layout->xkb_group = xkb_group;
-    layout->xkb_layout = strcpy( (char *)(layout + 1), xkb_layout );
-
-    layout->lang = lang;
-    layout->klid = !klid ? MAKELONG(lang, 0) : (klid == -1) ? MAKELONG(lang, index + 0x20) : klid;
-    layout->layout_id = get_layout_id_from_klid( klid );
-
-    TRACE( "Created layout entry %p, lang %04x, klid %08x, layout_id %04x\n", layout, layout->lang, layout->klid, layout->layout_id );
-}
 
 /* Keyboard translation tables */
 #define MAIN_LEN 49
@@ -1156,20 +968,6 @@ static const struct {
  {0, NULL, NULL, NULL} /* sentinel */
 };
 static unsigned kbd_layout=0; /* index into above table of layouts */
-#ifdef SONAME_LIBXKBREGISTRY
-static struct rxkb_context *rxkb_context;
-
-static void *xkbregistry_handle;
-#define MAKE_FUNCPTR(f) static typeof(f) * p_##f;
-MAKE_FUNCPTR(rxkb_context_new)
-MAKE_FUNCPTR(rxkb_context_parse_default_ruleset)
-MAKE_FUNCPTR(rxkb_layout_first)
-MAKE_FUNCPTR(rxkb_layout_get_description)
-MAKE_FUNCPTR(rxkb_layout_get_name)
-MAKE_FUNCPTR(rxkb_layout_get_variant)
-MAKE_FUNCPTR(rxkb_layout_next)
-#undef MAKE_FUNCPTR
-#endif
 
 /* maybe more of these scancodes should be extended? */
                 /* extended must be set for ALT_R, CTRL_R,
@@ -1578,7 +1376,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
     pthread_mutex_lock( &kbd_mutex );
 
     /* Save also all possible modifier states. */
-    AltGrMask = event->state & (0x6000 | Mod1Mask | Mod2Mask | Mod3Mask | Mod4Mask | Mod5Mask);
+    AltGrMask = event->state & (Mod1Mask | Mod2Mask | Mod3Mask | Mod4Mask | Mod5Mask);
 
     if (TRACE_ON(key)){
 	const char *ksname;
@@ -1615,175 +1413,7 @@ BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *xev )
     return TRUE;
 }
 
-static const struct layout_id_map_entry
-{
-    const char *name;
-    LANGID langid;
-} layout_ids[] =
-{
-    { "af", MAKELANGID(LANG_DARI, SUBLANG_DEFAULT) },
-    { "al", MAKELANGID(LANG_ALBANIAN, SUBLANG_DEFAULT) },
-    { "am", MAKELANGID(LANG_ARMENIAN, SUBLANG_DEFAULT) },
-    { "ara", MAKELANGID(LANG_ARABIC, SUBLANG_DEFAULT) },
-    { "at", MAKELANGID(LANG_GERMAN, SUBLANG_GERMAN_AUSTRIAN) },
-    { "au", MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_AUS) },
-    { "az", MAKELANGID(LANG_AZERBAIJANI, SUBLANG_DEFAULT) },
-    { "ba", MAKELANGID(LANG_BOSNIAN, SUBLANG_BOSNIAN_BOSNIA_HERZEGOVINA_CYRILLIC) },
-    { "bd", MAKELANGID(LANG_BANGLA, SUBLANG_DEFAULT) },
-    { "be", MAKELANGID(LANG_FRENCH, SUBLANG_FRENCH_BELGIAN) },
-    { "bg", MAKELANGID(LANG_BULGARIAN, SUBLANG_DEFAULT) },
-    { "br", MAKELANGID(LANG_PORTUGUESE, 2) },
-    { "brai", MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_DEFAULT) },
-    { "bt", MAKELANGID(LANG_TIBETAN, 3) },
-    { "bw", MAKELANGID(LANG_TSWANA, SUBLANG_TSWANA_BOTSWANA) },
-    { "by", MAKELANGID(LANG_BELARUSIAN, SUBLANG_DEFAULT) },
-    { "ca", MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_CAN) },
-    { "cd", MAKELANGID(LANG_FRENCH, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "ch", MAKELANGID(LANG_GERMAN, SUBLANG_GERMAN_SWISS) },
-    { "cm", MAKELANGID(LANG_FRENCH, 11) },
-    { "cn", MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED) },
-    { "cz", MAKELANGID(LANG_CZECH, SUBLANG_DEFAULT) },
-    { "de", MAKELANGID(LANG_GERMAN, SUBLANG_DEFAULT) },
-    { "dk", MAKELANGID(LANG_DANISH, SUBLANG_DEFAULT) },
-    { "dz", MAKELANGID(LANG_TAMAZIGHT, SUBLANG_TAMAZIGHT_ALGERIA_LATIN) },
-    { "ee", MAKELANGID(LANG_ESTONIAN, SUBLANG_DEFAULT) },
-    { "epo", MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_DEFAULT) },
-    { "es", MAKELANGID(LANG_SPANISH, SUBLANG_DEFAULT) },
-    { "et", MAKELANGID(LANG_AMHARIC, SUBLANG_DEFAULT) },
-    { "fi", MAKELANGID(LANG_FINNISH, SUBLANG_DEFAULT) },
-    { "fo", MAKELANGID(LANG_FAEROESE, SUBLANG_DEFAULT) },
-    { "fr", MAKELANGID(LANG_FRENCH, SUBLANG_DEFAULT) },
-    { "gb", MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_UK) },
-    { "ge", MAKELANGID(LANG_GEORGIAN, SUBLANG_DEFAULT) },
-    { "gh", MAKELANGID(LANG_ENGLISH, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "gn", MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_DEFAULT) },
-    { "gr", MAKELANGID(LANG_GREEK, SUBLANG_DEFAULT) },
-    { "hr", MAKELANGID(LANG_CROATIAN, SUBLANG_DEFAULT) },
-    { "hu", MAKELANGID(LANG_HUNGARIAN, SUBLANG_DEFAULT) },
-    { "id", MAKELANGID(LANG_INDONESIAN, SUBLANG_DEFAULT) },
-    { "ie", MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_EIRE) },
-    { "il", MAKELANGID(LANG_HEBREW, SUBLANG_DEFAULT) },
-    { "in", MAKELANGID(LANG_HINDI, SUBLANG_DEFAULT) },
-    { "iq", MAKELANGID(LANG_ARABIC, SUBLANG_ARABIC_IRAQ) },
-    { "ir", MAKELANGID(LANG_PERSIAN, SUBLANG_DEFAULT) },
-    { "is", MAKELANGID(LANG_ICELANDIC, SUBLANG_DEFAULT) },
-    { "it", MAKELANGID(LANG_ITALIAN, SUBLANG_DEFAULT) },
-    { "jp", MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT) },
-    { "ke", MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_DEFAULT) },
-    { "kg", MAKELANGID(LANG_KYRGYZ, SUBLANG_DEFAULT) },
-    { "kh", MAKELANGID(LANG_KHMER, SUBLANG_DEFAULT) },
-    { "kr", MAKELANGID(LANG_KOREAN, SUBLANG_DEFAULT) },
-    { "kz", MAKELANGID(LANG_KAZAK, SUBLANG_DEFAULT) },
-    { "la", MAKELANGID(LANG_LAO, SUBLANG_DEFAULT) },
-    { "latam", MAKELANGID(LANG_SPANISH, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "lk", MAKELANGID(LANG_SINHALESE, SUBLANG_DEFAULT) },
-    { "lt", MAKELANGID(LANG_LITHUANIAN, SUBLANG_DEFAULT) },
-    { "lv", MAKELANGID(LANG_LATVIAN, SUBLANG_DEFAULT) },
-    { "ma", MAKELANGID(LANG_ARABIC, SUBLANG_ARABIC_MOROCCO) },
-    { "mao", MAKELANGID(LANG_MAORI, SUBLANG_DEFAULT) },
-    { "md", MAKELANGID(LANG_ROMANIAN, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "me", MAKELANGID(LANG_SERBIAN, SUBLANG_SERBIAN_MONTENEGRO_LATIN) },
-    { "mk", MAKELANGID(LANG_MACEDONIAN, SUBLANG_DEFAULT) },
-    { "ml", MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_DEFAULT) },
-    { "mm", MAKELANGID(0x55 /*LANG_BURMESE*/, SUBLANG_DEFAULT) },
-    { "mn", MAKELANGID(LANG_MONGOLIAN, SUBLANG_DEFAULT) },
-    { "mt", MAKELANGID(LANG_MALTESE, SUBLANG_DEFAULT) },
-    { "mv", MAKELANGID(LANG_DIVEHI, SUBLANG_DEFAULT) },
-    { "my", MAKELANGID(LANG_MALAY, SUBLANG_DEFAULT) },
-    { "ng", MAKELANGID(LANG_ENGLISH, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "nl", MAKELANGID(LANG_DUTCH, SUBLANG_DEFAULT) },
-    { "no", MAKELANGID(LANG_NORWEGIAN, SUBLANG_DEFAULT) },
-    { "np", MAKELANGID(LANG_NEPALI, SUBLANG_DEFAULT) },
-    { "ph", MAKELANGID(LANG_FILIPINO, SUBLANG_DEFAULT) },
-    { "pk", MAKELANGID(LANG_URDU, SUBLANG_DEFAULT) },
-    { "pl", MAKELANGID(LANG_POLISH, SUBLANG_DEFAULT) },
-    { "pt", MAKELANGID(LANG_PORTUGUESE, SUBLANG_DEFAULT) },
-    { "ro", MAKELANGID(LANG_ROMANIAN, SUBLANG_DEFAULT) },
-    { "rs", MAKELANGID(LANG_SERBIAN, SUBLANG_SERBIAN_LATIN) },
-    { "ru", MAKELANGID(LANG_RUSSIAN, SUBLANG_DEFAULT) },
-    { "se", MAKELANGID(LANG_SWEDISH, SUBLANG_DEFAULT) },
-    { "si", MAKELANGID(LANG_SLOVENIAN, SUBLANG_DEFAULT) },
-    { "sk", MAKELANGID(LANG_SLOVAK, SUBLANG_DEFAULT) },
-    { "sn", MAKELANGID(LANG_WOLOF, SUBLANG_DEFAULT) },
-    { "sy", MAKELANGID(LANG_SYRIAC, SUBLANG_DEFAULT) },
-    { "tg", MAKELANGID(LANG_FRENCH, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "th", MAKELANGID(LANG_THAI, SUBLANG_DEFAULT) },
-    { "tj", MAKELANGID(LANG_TAJIK, SUBLANG_DEFAULT) },
-    { "tm", MAKELANGID(LANG_TURKMEN, SUBLANG_DEFAULT) },
-    { "tr", MAKELANGID(LANG_TURKISH, SUBLANG_DEFAULT) },
-    { "tw", MAKELANGID(LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL) },
-    { "tz", MAKELANGID(LANG_SWAHILI, SUBLANG_CUSTOM_UNSPECIFIED) },
-    { "ua", MAKELANGID(LANG_UKRAINIAN, SUBLANG_DEFAULT) },
-    { "us", MAKELANGID(LANG_ENGLISH, SUBLANG_DEFAULT) },
-    { "uz", MAKELANGID(LANG_UZBEK, 2) },
-    { "vn", MAKELANGID(LANG_VIETNAMESE, SUBLANG_DEFAULT) },
-    { "za", MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_SOUTH_AFRICA) },
-};
-
-static int layout_id_map_cmp( const void *key, const void *element )
-{
-    const struct layout_id_map_entry *entry = element;
-    return strcmp( key, entry->name );
-}
-
-static LANGID langid_from_xkb_layout( const char *layout )
-{
-    const struct layout_id_map_entry *entry;
-
-    entry = bsearch( layout, layout_ids, ARRAY_SIZE(layout_ids), sizeof(*layout_ids), layout_id_map_cmp );
-    if (entry) return entry->langid;
-
-    FIXME( "Unknown layout %s\n", debugstr_a(layout) );
-    return MAKELANGID(LANG_NEUTRAL, SUBLANG_CUSTOM_UNSPECIFIED);
-};
-
-static const char *xkb_layout_from_langid( LANGID langid )
-{
-    for (int i = 0; i < ARRAY_SIZE(layout_ids); i++)
-        if (langid == layout_ids[i].langid)
-            return layout_ids[i].name;
-    return NULL;
-}
-
-static const struct klid_map_entry
-{
-    const char *layout;
-    const char *variant;
-    DWORD klid;
-} klid_map[] =
-{
-    { "us", "dvorak", 0x00010409 },
-    { "us", "dvorak-l", 0x00030409 },
-    { "us", "dvorak-r", 0x00040409 },
-};
-
-static int klid_map_cmp( const void *key, const void *element )
-{
-    const struct klid_map_entry *map_key = key;
-    const struct klid_map_entry *entry = element;
-    int c;
-
-    if ((c = strcmp( map_key->layout, entry->layout ))) return c;
-    return strcmp( map_key->variant, entry->variant );
-}
-
-static DWORD klid_from_xkb_layout( const char *layout, const char *variant )
-{
-    struct klid_map_entry key = { layout, variant };
-    const struct klid_map_entry *entry;
-
-    if (!variant)
-        return 0;
-
-    entry = bsearch( &key, klid_map, ARRAY_SIZE(klid_map), sizeof(*klid_map), klid_map_cmp );
-    if (entry) return entry->klid;
-
-    FIXME( "Unknown variant %s\n", debugstr_a(variant) );
-    return -1;
-}
-
-/* fuzzy layout detection through keysym / keycode matching, kbd_section must be held */
-static unsigned int detect_keyboard_layout( Display *display, XModifierKeymap *modmap, unsigned int xkb_group )
+static unsigned int detect_keyboard_layout( Display *display )
 {
   unsigned current, match, mismatch, seq, i, syms, best_layout = 0;
   int score, keyc, key, pkey, ok;
@@ -1792,20 +1422,6 @@ static unsigned int detect_keyboard_layout( Display *display, XModifierKeymap *m
   unsigned max_seq = 0;
   int max_score = INT_MIN, ismatch = 0;
   char ckey[256][4];
-  unsigned int state, altgr_mod = 0, dummy, mod;
-
-  TRACE( "display %p, mmp %p, xkb_group %u\n", display, modmap, xkb_group );
-
-  for (mod = 0; mod < 8 * modmap->max_keypermod; mod++)
-  {
-      int xmod = 1 << (mod / modmap->max_keypermod);
-
-      if (!(keyc = modmap->modifiermap[mod])) continue;
-      XkbLookupKeySym( display, keyc, xkb_group * 0x2000, &dummy, &keysym );
-      if (keysym == XK_ISO_Level3_Shift) altgr_mod = xmod;
-  }
-  TRACE( "AltGr is mapped to mod %#x\n", altgr_mod );
-
   syms = keysyms_per_keycode;
   if (syms > 4) {
     WARN("%d keysyms per keycode not supported, set to 4\n", syms);
@@ -1818,23 +1434,11 @@ static unsigned int detect_keyboard_layout( Display *display, XModifierKeymap *m
       /* get data for keycode from X server */
       for (i = 0; i < syms; i++)
       {
-          /* With Xkb, the current group index is encoded in bits 13-14 of the state field.
-           * Ref: X Keyboard Extension: Library specification (section 18.1.1)
-           */
-          state = xkb_group << 13 | (i & 1 ? ShiftMask : 0) | (i & 2 ? altgr_mod : 0);
-          if (!XkbLookupKeySym( display, keyc, state, &dummy, &keysym )) continue;
+          if (!(keysym = keycode_to_keysym( keyc, i ))) continue;
 	/* Allow both one-byte and two-byte national keysyms */
 	if ((keysym < 0x8000) && (keysym != ' '))
         {
-            if (!XkbTranslateKeySym(display, &keysym, 0, &ckey[keyc][i], 1, NULL))
-            {
-                TRACE("XKB could not translate keysym %04lx\n", keysym);
-                /* FIXME: query what keysym is used as Mode_switch, fill XKeyEvent
-                 * with appropriate ShiftMask and Mode_switch, use XLookupString
-                 * to get character in the local encoding.
-                 */
-                ckey[keyc][i] = keysym & 0xFF;
-            }
+            ckey[keyc][i] = keysym & 0xFF;
         }
 	else {
 	  ckey[keyc][i] = KEYBOARD_MapDeadKeysym(keysym);
@@ -1972,17 +1576,10 @@ static void init_keycode_mappings( Display *display )
 	      /* we seem to need to search the layout-dependent scancodes */
 	      int maxlen=0,maxval=-1,ok;
 	      for (i=0; i<syms; i++) {
-		keysym = XkbKeycodeToKeysym( display, keyc, 0, i );
+		keysym = keycode_to_keysym( keyc, i );
 		if ((keysym<0x8000) && (keysym!=' '))
                 {
-                    if (!XkbTranslateKeySym(display, &keysym, 0, &ckey[i], 1, NULL))
-                    {
-                        /* FIXME: query what keysym is used as Mode_switch, fill XKeyEvent
-                         * with appropriate ShiftMask and Mode_switch, use XLookupString
-                         * to get character in the local encoding.
-                         */
-                        ckey[i] = (keysym <= 0x7F) ? keysym : 0;
-                    }
+                    ckey[i] = (keysym <= 0x7F) ? keysym : 0;
 		} else {
 		  ckey[i] = KEYBOARD_MapDeadKeysym(keysym);
 		}
@@ -2116,57 +1713,16 @@ static void init_keycode_mappings( Display *display )
 #undef VKEY_IF_NOT_USED
 }
 
-static void find_xkb_layout_variant( Display *display, XModifierKeymap *mmp, int group, const char *name,
-                                     const char **layout, const char **variant )
-{
-    unsigned int index;
-#ifdef SONAME_LIBXKBREGISTRY
-    struct rxkb_layout *iter;
-
-    if (!rxkb_context) WARN( "libxkbregistry not available, falling back to fuzzy layout detection\n" );
-    else if (!name) WARN( "Xkb layout name not found, falling back to fuzzy layout detection\n" );
-    else
-    {
-        for (iter = p_rxkb_layout_first( rxkb_context ); iter; iter = p_rxkb_layout_next( iter ))
-        {
-            const char *desc = p_rxkb_layout_get_description( iter );
-
-            if (desc && !strcmp( name, desc ))
-            {
-                *layout = p_rxkb_layout_get_name( iter );
-                *variant = p_rxkb_layout_get_variant( iter );
-                return;
-            }
-        }
-
-        WARN( "Unknown Xkb layout name %s\n", debugstr_a(name) );
-    }
-#else
-    WARN( "libxkbregistry support not compiled in, falling back to fuzzy layout detection\n" );
-#endif
-
-    index = detect_keyboard_layout( display, mmp, group );
-    *layout = xkb_layout_from_langid( main_key_tab[index].lcid );
-    if (strstr( main_key_tab[index].comment, "dvorak" )) *variant = "dvorak";
-}
-
 /* initialize or update keyboard layouts */
 void init_keyboard_layouts( Display *display )
 {
-    char *names[4] = { NULL };
-    unsigned int xkb_group;
-    XkbStateRec xkb_state;
     XModifierKeymap *mmp;
-    XkbDescRec *xkb_desc;
-    struct layout *entry;
-    LANGID xkb_lang = 0;
-    Status status;
     KeyCode *kcp;
-    int count;
 
     pthread_mutex_lock( &kbd_mutex );
     XDisplayKeycodes( display, &min_keycode, &max_keycode );
-    XFree( XGetKeyboardMapping( display, min_keycode, max_keycode + 1 - min_keycode, &keysyms_per_keycode ) );
+    if (key_mapping) XFree( key_mapping );
+    key_mapping = XGetKeyboardMapping( display, min_keycode, max_keycode + 1 - min_keycode, &keysyms_per_keycode );
 
     mmp = XGetModifierMapping( display );
     kcp = mmp->modifiermap;
@@ -2176,12 +1732,12 @@ void init_keyboard_layouts( Display *display )
         {
             for (int k = 0; *kcp && k < keysyms_per_keycode; k += 1)
             {
-                if (XkbKeycodeToKeysym( display, *kcp, 0, k ) == XK_Num_Lock)
+                if (keycode_to_keysym( *kcp, k ) == XK_Num_Lock)
                 {
                     NumLockMask = 1 << i;
                     TRACE_(key)( "NumLockMask is %x\n", NumLockMask );
                 }
-                else if (XkbKeycodeToKeysym( display, *kcp, 0, k ) == XK_Scroll_Lock)
+                else if (keycode_to_keysym( *kcp, k ) == XK_Scroll_Lock)
                 {
                     ScrollLockMask = 1 << i;
                     TRACE_(key)( "ScrollLockMask is %x\n", ScrollLockMask );
@@ -2190,56 +1746,9 @@ void init_keyboard_layouts( Display *display )
         }
     }
 
-    /* Flag any previously created Xkb layout as invalid */
-    LIST_FOR_EACH_ENTRY( entry, &xkb_layouts, struct layout, entry )
-        entry->xkb_group = -1;
-
-    if (!use_xkb) init_default_keyc2scan( display );
-
-    status = XkbGetState( display, XkbUseCoreKbd, &xkb_state );
-    xkb_group = status ? 0 : xkb_state.group;
-    TRACE( "current group %u (status %#x)\n", xkb_group, status );
-
-    if ((xkb_desc = XkbGetMap( display, XkbAllClientInfoMask, XkbUseCoreKbd )))
-    {
-        XkbGetNames( display, XkbGroupNamesMask, xkb_desc );
-        for (count = 0; count < ARRAY_SIZE(xkb_desc->names->groups); count++)
-            if (!xkb_desc->names->groups[count]) break;
-
-        if (!XGetAtomNames( display, xkb_desc->names->groups, count, names )) count = 0;
-        TRACE( "Found %u group names\n", count );
-        XkbFreeKeyboard( xkb_desc, 0, True );
-    }
-    else count = status ? 1 : 4;
-
-    for (int i = 0; i < count; i++)
-    {
-        const char *layout, *variant = NULL;
-        char buffer[1024];
-        DWORD klid;
-        LANGID lang;
-
-        find_xkb_layout_variant( display, mmp, i, names[i], &layout, &variant );
-        lang = langid_from_xkb_layout( layout );
-        klid = klid_from_xkb_layout( layout, variant );
-        if (i == xkb_group) xkb_lang = lang;
-
-        TRACE( "Found group %u with name %s -> layout %s:%s, lang %04x, klid %08x\n", i, debugstr_a(names[i]),
-               debugstr_a(layout), debugstr_a(variant), lang, klid );
-
-        if (!variant) snprintf( buffer, ARRAY_SIZE(buffer), "%s", layout );
-        else snprintf( buffer, ARRAY_SIZE(buffer), "%s:%s", layout, variant );
-        create_layout_from_xkb( i, buffer, lang, klid );
-
-        if (names[i]) XFree( names[i] );
-    }
-
-    kbd_layout = detect_keyboard_layout( display, mmp, xkb_group );
+    init_default_keyc2scan( display );
+    kbd_layout = detect_keyboard_layout( display );
     XFreeModifiermap( mmp );
-
-    if (xkb_lang && xkb_lang != main_key_tab[kbd_layout].lcid)
-        WARN( "Xkb langid %04x differs from detected langid %04x\n",
-              xkb_lang, main_key_tab[kbd_layout].lcid );
 
     init_keycode_mappings( display );
 
@@ -2298,39 +1807,6 @@ BOOL X11DRV_MappingNotify( HWND dummy, XEvent *event )
  */
 void x11drv_init_keyboard( Display *display )
 {
-    use_xkb = XkbUseExtension( display, NULL, NULL );
-    TRACE( "XkbUseExtension returned %#x\n", use_xkb );
-
-#ifdef SONAME_LIBXKBREGISTRY
-    if (!(xkbregistry_handle = dlopen( SONAME_LIBXKBREGISTRY, RTLD_NOW )))
-    {
-        WARN( "Failed to load %s\n", SONAME_LIBXKBREGISTRY );
-        goto xkbregistry_init_done;
-    }
-#define LOAD_FUNCPTR( f )                                                                          \
-    if (!(p_##f = dlsym( xkbregistry_handle, #f )))                                                \
-    {                                                                                              \
-        ERR( "Failed to find " #f "\n" );                                                          \
-        dlclose( xkbregistry_handle );                                                             \
-        goto xkbregistry_init_done;                                                                \
-    }
-
-    LOAD_FUNCPTR(rxkb_context_new)
-    LOAD_FUNCPTR(rxkb_context_parse_default_ruleset)
-    LOAD_FUNCPTR(rxkb_layout_first)
-    LOAD_FUNCPTR(rxkb_layout_get_description)
-    LOAD_FUNCPTR(rxkb_layout_get_name)
-    LOAD_FUNCPTR(rxkb_layout_get_variant)
-    LOAD_FUNCPTR(rxkb_layout_next)
-#undef LOAD_FUNCPTR
-
-    if (!(rxkb_context = p_rxkb_context_new( RXKB_CONTEXT_NO_FLAGS )) ||
-        !p_rxkb_context_parse_default_ruleset( rxkb_context ))
-        ERR( "Failed to parse default Xkb ruleset\n" );
-
-xkbregistry_init_done:
-#endif
-
     init_keyboard_layouts( display );
 }
 
@@ -2393,7 +1869,7 @@ SHORT X11DRV_VkKeyScanEx( WCHAR wChar, HKL hkl )
     }
 
     for (index = 0; index < 4; index++) /* find shift state */
-        if (XkbKeycodeToKeysym( display, keycode, 0, index ) == keysym) break;
+        if (keycode_to_keysym( keycode, index ) == keysym) break;
 
     pthread_mutex_unlock( &kbd_mutex );
 
@@ -2567,7 +2043,7 @@ UINT X11DRV_MapVirtualKeyEx( UINT wCode, UINT wMapType, HKL hkl )
  */
 INT X11DRV_GetKeyNameText( LONG lParam, LPWSTR lpBuffer, INT nSize )
 {
-  Display *display = thread_init_display();
+  thread_init_display();  /* makes sure the keyboard mapping is loaded */
   int vkey, ansi, scanCode;
   KeyCode keyc;
   int keyi;
@@ -2642,7 +2118,7 @@ INT X11DRV_GetKeyNameText( LONG lParam, LPWSTR lpBuffer, INT nSize )
       INT rc;
 
       keyc = (KeyCode) keyi;
-      keys = XkbKeycodeToKeysym( display, keyc, 0, 0 );
+      keys = keycode_to_keysym( keyc, 0 );
       name = XKeysymToString(keys);
 
       if (name && (vkey == VK_SHIFT || vkey == VK_CONTROL || vkey == VK_MENU))

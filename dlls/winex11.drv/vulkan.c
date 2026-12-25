@@ -62,6 +62,20 @@ static VkResult X11DRV_vulkan_surface_create( struct client_surface *client, con
     if ((res = instance->p_vkCreateXlibSurfaceKHR( instance->host.instance, &info, NULL /* allocator */, handle ))) return res;
     TRACE( "Created surface 0x%s\n", wine_dbgstr_longlong( *handle ) );
 
+    if (wnd_gpu_info)
+    {
+        VkPhysicalDevice physical_device;
+        VkPhysicalDeviceProperties properties;
+        uint32_t count = 1;
+
+        res = instance->p_vkEnumeratePhysicalDevices( instance->host.instance, &count, &physical_device );
+        if ((res == VK_SUCCESS || res == VK_INCOMPLETE) && count)
+        {
+            instance->p_vkGetPhysicalDeviceProperties( physical_device, &properties );
+            set_window_gpu_info( surface->window, properties.deviceName );
+        }
+    }
+
     return VK_SUCCESS;
 }
 

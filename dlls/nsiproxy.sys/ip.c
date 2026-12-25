@@ -831,7 +831,7 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
     UINT num = 0, scope_id = 0xffffffff;
     NET_LUID luid;
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (!(addrs = read_ifaddrs_from_file())) return STATUS_NO_MORE_ENTRIES;
 
     if (fam == AF_INET6) addr_scopes = get_ipv6_addr_scope_table( &addr_scopes_size );
 
@@ -932,7 +932,6 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
         }
         if (!count)
         {
-            freeifaddrs( addrs );
             free( addr_scopes );
             return STATUS_SUCCESS;
         }
@@ -942,7 +941,6 @@ static NTSTATUS ip_interface_fill( UINT fam, const char *unix_name, void *key_da
         if (dyn) ++dyn;
         if (stat) ++stat;
     }
-    freeifaddrs( addrs );
     free( addr_scopes );
 
     if (!count) return STATUS_NOT_FOUND;
@@ -1062,7 +1060,7 @@ static NTSTATUS ip_unicast_enumerate_all( int family, void *key_data, UINT key_s
     TRACE( "%p %d %p %d %p %d %p %d %p\n", key_data, key_size, rw_data, rw_size,
            dynamic_data, dynamic_size, static_data, static_size, count );
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (!(addrs = read_ifaddrs_from_file())) return STATUS_NO_MORE_ENTRIES;
 
     for (entry = addrs; entry; entry = entry->ifa_next)
     {
@@ -1078,8 +1076,6 @@ static NTSTATUS ip_unicast_enumerate_all( int family, void *key_data, UINT key_s
         }
         num++;
     }
-
-    freeifaddrs( addrs );
 
     if (!want_data || num <= *count) *count = num;
     else status = STATUS_BUFFER_OVERFLOW;
@@ -1119,7 +1115,7 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
 
     if (!convert_luid_to_unix_name( &key6->luid, &unix_name )) return STATUS_NOT_FOUND;
 
-    if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+    if (!(addrs = read_ifaddrs_from_file())) return STATUS_NO_MORE_ENTRIES;
 
     for (entry = addrs; entry; entry = entry->ifa_next)
     {
@@ -1136,7 +1132,6 @@ static NTSTATUS ip_unicast_get_all_parameters( const void *key, UINT key_size, v
         break;
     }
 
-    freeifaddrs( addrs );
     return status;
 }
 
@@ -1511,7 +1506,7 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void 
         FILE *fp;
 
         /* Loopback routes are not present in /proc/net/routes, add those explicitly. */
-        if (getifaddrs( &addrs )) return STATUS_NO_MORE_ENTRIES;
+        addrs = read_ifaddrs_from_file();
         for (ifentry = addrs; ifentry; ifentry = ifentry->ifa_next)
         {
             if (!(ifentry->ifa_flags & IFF_LOOPBACK)) continue;
@@ -1546,9 +1541,14 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void 
             num++;
             break;
         }
-        freeifaddrs( addrs );
 
-        if (!(fp = fopen( "/proc/net/route", "r" ))) return STATUS_NOT_SUPPORTED;
+        if (!(fp = fopen( "/proc/net/route", "r" )))
+        {
+            /* /proc/net/route may be unreadable, e.g. on Android */
+            if (!want_data || num <= *count) *count = num;
+            else status = STATUS_BUFFER_OVERFLOW;
+            return status;
+        }
 
         /* skip header line */
         fgets( buf, sizeof(buf), fp );
@@ -1708,7 +1708,6 @@ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void 
     return status;
 }
 
-#ifdef __linux__
 struct ipv6_route_data
 {
     NET_LUID luid;
@@ -1764,7 +1763,6 @@ static void ipv6_forward_fill_entry( struct ipv6_route_data *entry, struct nsi_i
         stat->if_index = entry->if_index;
     }
 }
-#endif
 
 struct in6_addr str_to_in6_addr(char *nptr, char **endptr)
 {

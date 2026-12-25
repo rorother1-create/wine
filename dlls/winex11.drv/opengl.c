@@ -340,6 +340,8 @@ static int GLXErrorHandler(Display *dpy, XErrorEvent *event, void *arg)
     return 1;
 }
 
+static char *gpu_name;  /* copy of GL_RENDERER that outlives the probing context */
+
 static BOOL X11DRV_WineGL_InitOpenglInfo(void)
 {
     int screen = DefaultScreen(gdi_display);
@@ -394,6 +396,7 @@ static BOOL X11DRV_WineGL_InitOpenglInfo(void)
         goto done;
     }
     gl_renderer = (const char *)pglGetString(GL_RENDERER);
+    if (wnd_gpu_info && gl_renderer) gpu_name = strdup( gl_renderer );
     gl_version  = (const char *)pglGetString(GL_VERSION);
 
     /* Get the common GLX version supported by GLX client and server ( major/minor) */
@@ -941,6 +944,8 @@ static BOOL x11drv_surface_create( struct client_surface *client, int format, st
         opengl_drawable_release( &gl->base );
         return FALSE;
     }
+
+    if (wnd_gpu_info) set_window_gpu_info( surface->window, gpu_name );
 
     TRACE( "Created drawable %s with client window %lx\n", debugstr_opengl_drawable( &gl->base ), surface->window );
     XFlush( gdi_display );
