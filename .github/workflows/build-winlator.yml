@@ -17,7 +17,7 @@ jobs:
 
       - name: Build Wine
         run: >
-          ./build-wine.sh
+          bash build-wine.sh
           --source "$GITHUB_WORKSPACE"
           --work "$RUNNER_TEMP/wine-build"
           --output "$RUNNER_TEMP/wine-winlator-x86_64.tar.xz"
