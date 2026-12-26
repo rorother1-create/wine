@@ -11,16 +11,22 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build Wine
-        run: >
-          bash build-wine.sh
-          --source "$GITHUB_WORKSPACE"
-          --work "$RUNNER_TEMP/wine-build"
-          --output "$RUNNER_TEMP/wine-winlator-x86_64.tar.xz"
+      # Optional: set the repository variable PREFIXPACK_TEMPLATE_URL to your old
+      # prefixPack.txz (for example a release asset) to carry its extras over.
+      - name: Build Wine and prefix pack
+        env:
+          TEMPLATE_URL: ${{ vars.PREFIXPACK_TEMPLATE_URL }}
+        run: |
+          args=(--source "$GITHUB_WORKSPACE" --work "$RUNNER_TEMP/wine-build"
+                --output "$RUNNER_TEMP/wine-winlator-x86_64.tar.xz")
+          if [ -n "$TEMPLATE_URL" ]; then
+            wget -q -O "$RUNNER_TEMP/template.txz" "$TEMPLATE_URL"
+            args+=(--template "$RUNNER_TEMP/template.txz")
+          fi
+          ./build-wine.sh "${args[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
