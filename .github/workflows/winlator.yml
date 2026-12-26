@@ -1,0 +1,30 @@
+name: Build Winlator Wine
+
+on:
+  push:
+    branches: [Winlator]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build Wine
+        run: >
+          bash build-wine.sh
+          --source "$GITHUB_WORKSPACE"
+          --work "$RUNNER_TEMP/wine-build"
+          --output "$RUNNER_TEMP/wine-winlator-x86_64.tar.xz"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wine-winlator-x86_64
+          path: ${{ runner.temp }}/wine-winlator-x86_64.tar.xz
+          if-no-files-found: error
+          compression-level: 0
