@@ -26,7 +26,7 @@ jobs:
             wget -q -O "$RUNNER_TEMP/template.txz" "$TEMPLATE_URL"
             args+=(--template "$RUNNER_TEMP/template.txz")
           fi
-          ./build-wine.sh "${args[@]}"
+          bash build-wine.sh "${args[@]}"
 
       - uses: actions/upload-artifact@v7
         with:
