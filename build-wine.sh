@@ -76,6 +76,8 @@ install_deps() {
         libx264-dev libx265-dev libvpx-dev libtheora-dev
         # for --with-gnutls, --with-capi, --with-krb5 and --with-opencl
         libgnutls28-dev libcapi20-dev libkrb5-dev ocl-icd-opencl-dev
+        # also used by Winlator's Wine
+        unixodbc-dev libv4l-dev
     )
 
     step "Installing ${#packages[@]} packages"
@@ -96,19 +98,18 @@ CONFIGURE=(
     --with-freetype
     --with-fontconfig
     --enable-nls
-    --disable-winemenubuilder
     --disable-win16
     --disable-tests
     --with-xinput
     --with-xinput2
     --with-xshape
     --with-xshm
-    --without-xcomposite
-    --without-xcursor
+    --with-xcomposite
+    --with-xcursor
     --without-xinerama
     --without-xrandr
-    --without-xrender
-    --without-xxf86vm
+    --with-xrender
+    --with-xxf86vm
     --with-alsa
     --with-pulse
     --with-sdl
@@ -127,7 +128,7 @@ CONFIGURE=(
     --without-udev
     --without-unwind
     --without-usb
-    --without-v4l2
+    --with-v4l2
     --without-wayland
     --with-gnutls
     --with-krb5
@@ -169,8 +170,10 @@ make -j"$JOBS"
 
 step "Installing into $PREFIX"
 rm -rf "$PREFIX"
-make -j"$JOBS" install-lib    # runtime only: no headers, import libraries or developer tools
-rm -rf "$PREFIX/share/man" "$PREFIX/share/applications"
+make -j"$JOBS" install
+# Winlator's Wine ships none of these
+rm -rf "$PREFIX/include" "$PREFIX/share/man" "$PREFIX/share/applications"
+find "$PREFIX/lib" -name '*.a' -delete
 
 if [ -n "$OUTPUT" ]; then
     step "Packing $OUTPUT"

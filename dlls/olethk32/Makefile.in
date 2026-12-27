@@ -1,5 +1,4 @@
 MODULE    = olethk32.dll
-ENABLE_ARCHS = i386
 
 EXTRADLLFLAGS = -Wb,--prefer-native
 
