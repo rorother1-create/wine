@@ -112,6 +112,7 @@ CONFIGURE=(
     --with-alsa
     --with-pulse
     --with-sdl
+    --with-gstreamer
     --without-ldap
     --with-capi
     --without-oss
